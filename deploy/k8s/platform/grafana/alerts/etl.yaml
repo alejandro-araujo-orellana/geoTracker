@@ -5,8 +5,8 @@
 # grafana_alert=1 (platform/kustomization.yaml) and calls the alerting reload
 # API. Provisioned rules are read-only in the UI: change them here.
 #
-# ONE set of rules for every environment (D31): in local, Grafana Alerting
-# notifies by itself; in the cloud it forwards to the chart's Alertmanager.
+# ONE set of rules for every environment (D31), notified by Grafana Alerting
+# both locally and in the cloud (D51).
 #
 # Behaviour on a machine that is switched off every day: while it is off,
 # nothing evaluates. On boot, the last success is hours old, so the rule fires

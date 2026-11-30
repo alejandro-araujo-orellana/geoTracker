@@ -86,9 +86,8 @@ spec:
 #   geotracker-db-ro   → distributes traffic among replicas (read-only)
 #   geotracker-db-r    → points to any instance (read-enabled; includes the primary)
 #
-# Consequently, the configuration should be:
-#   DATABASE_WRITE_URL → points to geotracker-db-rw
-#   DATABASE_READ_URL  → points to geotracker-db-ro
+# geoTracker sends all its traffic to geotracker-db-rw (through PgBouncer);
+# geotracker-db-ro is not used and the replica only serves failover (D52).
 #
 # If the primary goes down, the operator automatically updates geotracker-db-rw 
 # to point to the new primary. The application remains unaware of this change 

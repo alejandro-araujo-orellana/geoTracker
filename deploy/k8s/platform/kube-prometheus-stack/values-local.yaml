@@ -4,10 +4,9 @@
 # Alerting (D31): ONE set of rules, written as provisioned Grafana alert rules.
 #  - local (this file): Grafana Alerting notifies by itself; the chart's
 #    Alertmanager is off to save memory.
-#  - nube (values-nube.yaml, phase 2): alertmanager.enabled=true and
-#    grafana.sidecar.datasources.alertmanager.handleGrafanaManagedAlerts=true,
-#    so Grafana forwards its alerts to that Alertmanager.
-# Only these switches differ between environments, never the rules.
+#  - nube (values-nube.yaml, phase 2): also Grafana Alerting with ntfy, with
+#    its own topic (D51 replaces D31's Alertmanager for the cloud).
+# The rules are the same in every environment.
 # ============================================================================
 
 alertmanager:

@@ -1,7 +1,8 @@
 # Kubernetes — milestone plan and implementation
 
-> **Current status (2026-11-27):** phases 1, 3 (except `postgres_exporter`) and 4 are done on local k3d. Phase 2
-> (Azure) has a draft design and a plan for its first stage in `docs/superpowers/`, with no implementation yet.
+> **Current status (2026-11-30):** phases 1, 3 (except `postgres_exporter`) and 4 are done on local k3d. Phase 2
+> (Azure) has an accepted design (D51, D52) and a plan for its first stage in `docs/superpowers/`, with no
+> implementation yet.
 > CI/CD has not been started. The dated notes below are history: each one describes its own date.
 
 > **Update 2026-11-20:** phase 4 done (D43). The Compose history (since 2026-06) is in the cluster,
@@ -73,12 +74,12 @@ geoTracker/
     │   └── overlays/
     │       ├── local/           # 1 replica, patches; Secrets from secret.env and grafana.env (outside git, D27, D33)
     │       └── nube/            # ≥ 2 replicas, Ingress + TLS + token, Azure StorageClass (phase 2)
-    ├── terraform/               # (phase 2) Azure infrastructure
-    └── ansible/                 # (phase 2, if applicable) host preparation / TimescaleDB upgrade
+    └── terraform/               # (phase 2) Azure infrastructure: persistente/ + aks/
 ```
 
-Each tool manages **a single domain** (D18): Terraform creates the cluster and the network; Kustomize deploys
-the apps; Ansible prepares hosts and operational tasks. They do not step on each other.
+Each tool manages **a single domain** (D18): Terraform creates the Azure resources; Kustomize deploys the apps.
+They do not step on each other. Operational tasks (database upgrade, cloud session) are scripts in the repo; Ansible
+is not used in phase 2 (D52).
 
 ## Analysis conclusion
 
@@ -117,11 +118,11 @@ These close the questions at the end of the document and are recorded in `DECISI
   - **PgBouncer as its own Deployment**: avoids exhausting `max_connections` with several API replicas + ETL.
   - **PodDisruptionBudget (`minAvailable: 1`)**: guarantees a node drain never takes the API to zero.
   - **topologySpreadConstraints**: spreads the API replicas across different nodes.
-- **Local cluster: k3d** (question 7): on Docker, no VMs; Terraform/Ansible are reserved for the cloud.
+- **Local cluster: k3d** (question 7): on Docker, no VMs; Terraform is reserved for the cloud.
 
-Still **open** for later phases: CI/CD Jenkins vs GitHub Actions (question 6) and Terraform details
-and remote `tfstate` (question 8; proposed in the phase 2 draft design). Grafana and Pushgateway (question 9) and the
-alerting engine were decided in D31; the alert channel (question 10), ntfy, in D42.
+Still **open** for later phases: CI/CD Jenkins vs GitHub Actions (question 6). Terraform and the remote `tfstate`
+(question 8) were settled in the phase 2 design (D51). Grafana and Pushgateway (question 9) and the alerting engine
+were decided in D31 (its cloud part changed in D51); the alert channel (question 10), ntfy, in D42.
 
 ## Measured baseline (Compose, 2026-11-09)
 
@@ -153,7 +154,7 @@ Estimated data growth (to be verified): `trafico_calles` ~6.5 M rows/day and `fa
 | OSM network load | `Job` (`osmnx_loader.py`) | `09-osm-loader-job.yaml` | Waits for migrations ≥ 005. Reads a `.osm.pbf` extract (`OSM_PBF_URL`), not Overpass (D30); needs internet egress |
 | Grafana + Prometheus | `kube-prometheus-stack` chart (Helm), namespace `monitoring` | `platform/kube-prometheus-stack/` | Grafana 13.0.2 with PVC; TimescaleDB (`grafana_ro`) and Prometheus datasources (D33) |
 | Dashboards + ServiceMonitor | One `ConfigMap` per dashboard + `ServiceMonitor` | `platform/kustomization.yaml` | Included by the overlay; requires the chart's CRDs |
-| Backups | `CronJob` with `pg_dump` | (pending) | Manual today; with the operator in phase 2 |
+| Backups | `CronJob` with `pg_dump` | (pending) | Manual today. Phase 2 only dumps to load the cloud, no scheduled backups (D50) |
 
 ### Current local deployment (UML: deployment)
 
@@ -244,17 +245,19 @@ services, which is why option C (managed database) was discarded.
 | Option | Pros | Cons | Use |
 |---|---|---|---|
 | A. Plain `StatefulSet` with our own image | Same locally and in the cloud; full control over extensions | Single point of failure; own backups/failover | **Phase 1 (local)** |
-| B. CloudNativePG operator with our own image | Managed replicas, failover and backups; two automatic read/write Services | Requires a compatible image; validate TimescaleDB + pgRouting | **Phase 2 (cloud)** |
+| B. CloudNativePG operator with our own image | Managed replicas, failover and backups; two automatic read/write Services | Requires a compatible image; validate TimescaleDB + pgRouting | **Phase 2 (every environment)** |
 | C. Database outside the cluster | Kubernetes only for the stateless parts | Depends on finding managed TimescaleDB + PostGIS + pgRouting | Discarded |
 
 Why B meets the goals and A does not: with A (one replica) a database outage takes the whole API down
 (all routing logic lives in the database, D14). B brings up a primary + replicas with automatic failover, and creates
-`geotracker-db-rw` (writes, always the primary) and `geotracker-db-ro` (reads, spread across replicas) —
-exactly what `database.py` expects with `DATABASE_WRITE_URL` / `DATABASE_READ_URL`.
+`geotracker-db-rw` (always the primary) and `geotracker-db-ro` (replicas only). All traffic uses `-rw` through
+PgBouncer (D52): the API connects with `DB_HOST` and does not read the `DATABASE_READ_URL` / `DATABASE_WRITE_URL`
+variables that `05-api.yaml` sets.
 
-**Phase 2 prerequisite:** plan the upgrade of PostgreSQL 15.2 / TimescaleDB 2.10.2 (≈ 3 years old) to
-supported versions, and **validate that the pinned image starts under CloudNativePG** before relying on `03b`.
-It is a migration of its own: backup, `ALTER EXTENSION ... UPDATE`, tests on a copy, rollback plan.
+**Phase 2 first stage (A):** upgrade PostgreSQL 15.2 / TimescaleDB 2.10.2 to PostgreSQL 17 and current extensions on a
+**new image built on CloudNativePG's** (the pinned one is not used under the operator). It is a migration of its own:
+backup, upgrade on a copy through an intermediate TimescaleDB version, verification, guarded cut-over, old database
+kept for rollback. Detail: design §5.1 and the stage A plan in `docs/superpowers/`.
 Remember: TimescaleDB 2.10 does not support `ON CONFLICT` on compressed chunks (D5/P8); newer versions do.
 
 ## Planned code changes (before or during the milestone)
@@ -298,37 +301,43 @@ via `port-forward`. Delete an API pod by hand and watch it recreate itself (self
 
 ### Phase 2 — Robustness and cloud (Azure)
 
-**Deliverable:** `overlays/nube` on AKS, with:
+Full design (accepted, D51 and D52):
+[`superpowers/specs/2026-11-20-fase2-azure-aks-design.md`](superpowers/specs/2026-11-20-fase2-azure-aks-design.md).
+Azure is **only for learning** (D50): it is deployed on demand and destroyed afterwards. The deployment is driven by
+hand from the home computer; no CI/CD and no Ansible.
 
-- **Database with CloudNativePG** (option B): swap `03-database-statefulset.yaml` for `03b-database-cnpg.yaml`
-  in the `kustomization`, after installing the operator and **validating the pinned image's compatibility**.
-  Repoint `DATABASE_READ_URL` to `geotracker-db-ro` and `DATABASE_WRITE_URL` to `geotracker-db-rw`.
-- **Secrets via Sealed Secrets or External Secrets**: allows versioning an encrypted copy of the secret that only
-  the cluster can decrypt (locally, creating it by command is enough; in the cloud with GitOps, it is not).
-- **Improved Ingress with token**: token validation in the API already exists (D26, `X-API-Key` header);
-  the cloud still lacks TLS (without TLS the token travels in clear text; TLS with cert-manager), a per-client rate
-  limit at Traefik and an Ingress that publishes only `/api` (D49). This implements the "only my devices" access
-  control (D8).
-- **Infrastructure with Terraform** (`deploy/terraform/`): AKS cluster, network, image registry, remote
-  backend for the `tfstate` (never in git, never with plain-text secrets).
-- **Prerequisite:** TimescaleDB upgrade as an Ansible playbook (backup → upgrade →
-  verification), with a copy of the data.
+| Stage | Content |
+|---|---|
+| A | Database on **CloudNativePG** with PostgreSQL 17, **locally first**; upgrade with bash scripts. Has a plan |
+| B | **Terraform `persistente/`**: storage (dumps, `tfstate`), Key Vault, budget alerts |
+| C | **Terraform `aks/`** (ephemeral: 2 nodes, session ACR, public IP with DNS label) + `overlays/nube` |
+| D | **Restore** the home history from a `pg_dump` and verify it is identical |
 
-**Acceptance criteria:** `terraform apply` creates the environment; same behaviour as locally; the database tolerates
-the loss of the primary (failover); access without a token is rejected; costs measured against the credit.
+- **Database:** 1 instance locally, 2 in the cloud. All traffic through PgBouncer to `geotracker-db-rw` (D52).
+- **Secrets:** External Secrets Operator reading from Key Vault. The values are loaded once by hand with
+  `az keyvault secret set --file` (D52). Locally, `secret.env` as today (D27).
+- **Access:** token (D26) over TLS (cert-manager), per-client rate limit at Traefik and an Ingress that publishes
+  only `/api` (D49). This implements the "only my devices" access control (D8).
+- **Cloud ETL:** always suspended (never two ETLs on one TomTom key).
+- **Alerts:** Grafana Alerting with ntfy, as locally (D51).
+- **Sessions:** `nube-arriba.sh` creates, restores and deploys; `nube-abajo.sh` destroys `aks/`.
 
-### Later phases (from the original plan, unchanged)
+**Acceptance criteria:** one command creates the environment and another destroys it; the restored history matches the
+home database; real route over HTTPS with token; no token → 401; HTTP redirected; `/docs` not public; rate limit →
+429; the database survives the loss of the primary (failover); upload and restore times and session cost recorded.
+
+### Later phases (from the original plan)
 
 | Phase | Deliverable | Criteria |
 |---|---|---|
-| 3 | Observability: Prometheus + Alertmanager + single Grafana; instrumented API; ETL metrics | Working alerts (failed cycle, quota, 403, API, disk) |
+| 3 | Observability: Prometheus + single Grafana (Grafana Alerting); instrumented API; ETL metrics | Working alerts (failed cycle, quota, 403, API, disk) |
 | 4 | ✅ Data migration from Compose to the cluster (merge with `osm_id` translation, D43) | Identical counts and test route |
 | 5 | Azure cost tuning and automated backups | Credit under control; tested backups |
 
 ## Local / cloud duality
 
 - **Local:** k3d on Docker. Images into the cluster with `k3d image import` (no remote registry).
-- **Cloud:** AKS. Registry: Azure Container Registry or GHCR. Images with `docker push`.
+- **Cloud:** AKS. Registry: an Azure Container Registry created per session (D51). Images with `docker push`.
 - **Manifests:** a single set with **Kustomize** (`base` + `overlays/local` + `overlays/nube`). The overlay
   patches only what differs (replicas, storage, Ingress, secrets).
 
@@ -356,8 +365,8 @@ k3d image import geotracker-api:latest geotracker-etl:latest geotracker-timescal
 
 ## Complementary tools
 
-Decided (D18): **Terraform and Ansible will be used** (phase 2+); **Prometheus** for observability (phase 3);
-**Puppet discarded**. CI/CD (Jenkins or GitHub Actions) is still open (phase 3+).
+Decided (D18, adjusted in D52): **Terraform will be used** (phase 2+); **Ansible is out of phase 2**; **Prometheus**
+for observability (phase 3); **Puppet discarded**. CI/CD (Jenkins or GitHub Actions) is still open (phase 3+).
 
 Each tool has **a single domain** it manages. The clash does not come from using several, but from two
 managing the same thing (each one "fixes" the other's state: *drift*).
@@ -365,37 +374,36 @@ managing the same thing (each one "fixes" the other's state: *drift*).
 | Layer | Tool | Manages | Must **not** manage |
 |---|---|---|---|
 | Infrastructure | **Terraform** (or OpenTofu) | Cluster, network, nodes, volumes, registry, managed database (if it were option C) | What runs inside the cluster |
-| Machine configuration | **Ansible** | Preparing hosts/VMs, TimescaleDB upgrade as a playbook | The apps; what Terraform does |
+| Operational tasks | **Repo scripts** (bash) | Database upgrade, cloud session, platform components in the cloud | What Terraform and Kustomize manage |
 | Applications | **Kustomize** (+ optional Argo CD) | Deployments, CronJob, Services, Secrets/ConfigMaps | The underlying infrastructure |
 | Build and test | **CI** (Jenkins or GitHub Actions) | Building images, tests, publishing to the registry | Deploying if GitOps is used: a single path |
-| Observability | **Prometheus** + Alertmanager + Grafana | Operational metrics and alerts | — |
+| Observability | **Prometheus** + Grafana (Grafana Alerting) | Operational metrics and alerts | — |
 
 ### Terraform
 
-- **What for:** in the cloud, the AKS cluster, the network/VNet, the image registry, the backup buckets.
-  Optional locally (k3d is already reproducible with one command).
+- **What for:** in the cloud, two roots: `persistente/` (storage for dumps and `tfstate`, Key Vault, budget) and the
+  ephemeral `aks/` (cluster, session registry, public IP, identities). Not used locally (k3d is already reproducible
+  with one command).
 - **Duality:** modules per component and one `tfvars` per environment, in parallel with the Kustomize overlays.
 - **State (`tfstate`):** contains sensitive data. Locally, a file outside git; in the cloud, a remote backend
   with locking. Add `*.tfstate*` and `.terraform/` to `.gitignore`.
-- **Secrets:** never in versioned `.tf` or `tfvars`; use `TF_VAR_*` or Azure's secret manager.
-- **Boundary with Kubernetes:** Terraform up to the cluster and platform components (ingress controller,
-  Prometheus stack); the geoTracker apps with Kustomize.
+- **Secrets:** never in versioned `.tf` or `tfvars`. Terraform creates the Key Vault; the values are loaded by hand,
+  so they do not reach the `tfstate` (D52).
+- **Boundary with Kubernetes:** Terraform stops at the Azure resources; the platform components (CNPG, External
+  Secrets, Traefik, cert-manager, Prometheus stack) are installed by repo scripts and the geoTracker apps by Kustomize.
 
-### Ansible
+### Ansible (not used in phase 2)
 
-- **What for:** preparing hosts if VMs were used; **the TimescaleDB upgrade as a repeatable playbook**
-  (backup → upgrade → verification) — a phase 2 prerequisite.
-- **Agentless** (SSH only). With a 100 % managed AKS, its main use is the upgrade playbook and
-  option C (discarded), so its weight is small.
-- **Secrets:** Ansible Vault or environment variables; nothing in clear text in the repo.
+D18 planned it for host preparation and the TimescaleDB upgrade. D52 leaves it out of phase 2: AKS is managed, there
+are no hosts to prepare, and the upgrade is done with the stage A bash scripts.
 
 ### Prometheus (phase 3) — decided in D31 and D32
 
 - **Installation:** `kube-prometheus-stack` chart via Helm with versioned `values` in `deploy/k8s/platform/`.
 - **Single Grafana: the chart's**, with two datasources (TimescaleDB for business data with the `grafana_ro` role,
   Prometheus for operations) and dashboards as ConfigMaps. No Pushgateway.
-- **Alerts:** a single set of provisioned Grafana rules. Grafana Alerting notifies locally and the chart's
-  Alertmanager in the cloud (D31).
+- **Alerts:** a single set of provisioned Grafana rules, notified by Grafana Alerting locally and in the cloud (D51
+  replaces D31's Alertmanager for the cloud).
 - **What to measure:**
 
   | Component | Metrics | How |
@@ -489,8 +497,8 @@ kubectl port-forward -n monitoring svc/kps-prometheus 9090:9090     # Prometheus
 
 ### Puppet: discarded
 
-It overlaps with the container model; host preparation is covered by agentless Ansible; it needs a permanent server
-and agents and would clash with Kubernetes on the nodes.
+It overlaps with the container model; it needs a permanent server and agents and would clash with Kubernetes on the
+nodes.
 
 ## Data migration
 
@@ -517,8 +525,8 @@ Variables: `CORTE`, `FASE4_DIR` (intermediate files, `/tmp/fase4`), `RESPALDO_DI
 - **TomTom terms** on storing data derived from tiles (D8): the free tier allows commercial use;
   the *tiles* storage/redistribution clause must still be verified before exposing the API
   publicly. Mitigated by design: the API is not public, it is restricted by token to own devices.
-- **Image compatibility with CloudNativePG** (phase 2): validate before relying on `03b`; if the pinned
-  image is not compatible out of the box, build one based on the operator's images + the extensions.
+- **Image compatibility with CloudNativePG** (phase 2): the pinned image is not used under the operator; a new one
+  is built on CloudNativePG's images plus the extensions, and smoke-tested before use (stage A).
 - **Database version:** do not upgrade it "along the way" when moving to Kubernetes; it is a migration of its own (phase 2).
 - **Cloud costs:** the control plane + volumes + load balancer cost money; shut the cluster down when not
   in use and measure against the credit.
@@ -533,11 +541,11 @@ Variables: `CORTE`, `FASE4_DIR` (intermediate files, `/tmp/fase4`), `RESPALDO_DI
 |---|---|---|
 | 1 | Local first or both? | **Local first**, cloud afterwards |
 | 2 | Provider and budget? | **Azure (AKS)**, $100 USD free credit; measure and shut down when not in use |
-| 3 | Database: A, B or C? Upgrade TimescaleDB? | **A locally (phase 1), B in the cloud (phase 2)**; upgrade as a phase 2 prerequisite |
+| 3 | Database: A, B or C? Upgrade TimescaleDB? | **A in phase 1, B in every environment from phase 2**; the upgrade is stage A (D51) |
 | 4 | Kustomize or Helm? | **Kustomize** |
 | 5 | Public or internal API? | **Internal / restricted by token** to own devices; no store |
 | 6 | CI/CD and deployment path | Open (phase 3) |
 | 7 | Local cluster: k3d or k3s? | **k3d** on Docker |
-| 8 | Terraform: which one and where is the `tfstate`? | Open (phase 2); remote backend in Azure, outside git |
+| 8 | Terraform: which one and where is the `tfstate`? | **Terraform in two roots; `tfstate` in an Azure Blob container**, outside git (D51) |
 | 9 | Prometheus: the chart's Grafana? Pushgateway? | **The chart's Grafana, no Pushgateway** (D31) |
-| 10 | Minimum alerts and channel | **Grafana rules; Grafana Alerting locally, Alertmanager in the cloud** (D31). Channel: **ntfy push to the phone** (D42) |
+| 10 | Minimum alerts and channel | **Grafana rules with Grafana Alerting locally and in the cloud** (D31, D51). Channel: **ntfy push to the phone** (D42) |

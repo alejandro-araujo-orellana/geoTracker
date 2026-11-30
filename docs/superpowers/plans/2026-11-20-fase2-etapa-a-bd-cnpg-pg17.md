@@ -373,8 +373,9 @@ git commit -m "docs(k8s): operating the database on CloudNativePG (restart, cons
 backup. If not met, do not proceed.
 
 - [ ] **Step 2: Retire** — remove 03 from `base`; `kubectl delete statefulset geotracker-db -n geotracker` and
-`kubectl delete svc geotracker-db -n geotracker`; **keep** the PVC `datos-postgres-geotracker-db-0` (deleted by
-hand after stage B, once there are off-site backups).
+`kubectl delete svc geotracker-db -n geotracker`; **keep** the PVC `datos-postgres-geotracker-db-0`. It is deleted
+by hand only after a `pg_dump` of the **new** database has been restored and verified, and a copy of it is stored
+outside this computer (no stage of phase 2 provides off-site backups, D50).
 
 - [ ] **Step 3: Docs** — `CLAUDE.md` (pinned image warning → the new one; SQL console via `geotracker-db-rw`/pod
 `geotracker-db-1`; integration tests with `db/cnpg/servidor_pruebas.sh` instead of the Compose database);

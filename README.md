@@ -76,7 +76,7 @@ flowchart LR
 | **Infrastructure** | Docker, Kubernetes (k3d), Kustomize, Helm |
 | **Observability** | kube-prometheus-stack (Prometheus + Grafana 13), Grafana Alerting, ntfy |
 | **Testing** | pytest, httpx |
-| **Planned** | Azure AKS, Terraform, CloudNativePG, Ansible, CI/CD |
+| **Planned** | Azure AKS, Terraform, CloudNativePG, External Secrets, CI/CD |
 
 ---
 
@@ -295,12 +295,12 @@ geoTracker/
 - [x] Historical data migrated from Docker Compose to the cluster; Compose retired
 - [ ] `postgres_exporter` for database metrics
 - [ ] Validate ETAs against several days of data and calibrate speeds by road type
-- [ ] **Cloud phase (Azure):**
+- [ ] **Cloud phase (Azure)**, for learning: deployed on demand and destroyed afterwards to save student credit
   - [ ] Database on CloudNativePG with an upgraded image (PostgreSQL 17)
-  - [ ] Continuous backups (WAL + base backups) to Azure Blob Storage, plus a weekly `pg_dump`
-  - [ ] Infrastructure as code with Terraform: persistent storage, Key Vault, registry, ephemeral AKS cluster
+  - [ ] Infrastructure as code with Terraform: a small persistent part (dump and state storage, Key Vault, budget
+        alerts) and an ephemeral AKS cluster with its registry
   - [ ] `cloud` Kustomize overlay with TLS, per-client rate limiting, only `/api` published and secrets from Key Vault
-  - [ ] Repeatable restore drill and failover procedure
+  - [ ] Home history restored from a `pg_dump` on each session and verified, including a database failover test
 - [ ] CI/CD pipeline (Jenkins or GitHub Actions)
 
 ---

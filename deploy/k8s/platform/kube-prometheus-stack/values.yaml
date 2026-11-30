@@ -4,7 +4,7 @@
 # Platform, not app: installed with Helm (D31), not Kustomize (D20 covers the
 # geoTracker apps). Each environment adds its own file on top:
 #   local: values-local.yaml   (Grafana Alerting, no Alertmanager, small)
-#   nube:  values-nube.yaml    (phase 2: Alertmanager on, Grafana sends to it)
+#   nube:  values-nube.yaml    (phase 2: Grafana Alerting too, D51)
 #
 # Install / upgrade (Helm from a container; nothing installed on the host) — see
 # docs/KUBERNETES.md "Observability":

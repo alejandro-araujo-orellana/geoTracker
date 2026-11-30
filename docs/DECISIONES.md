@@ -166,6 +166,7 @@ with the container model, requires a server and agents, and would conflict with 
 Ansible covers host preparation without agents.
 **Where:** full analysis in `docs/KUBERNETES.md` › Complementary tools. To be confirmed or adjusted in the
 milestone session.
+→ Adjusted in D52: Ansible is not used in phase 2.
 
 ## D19 — Cloud: Azure (AKS), after the local environment (2026-11-12)
 **Decision:** the order is local first (phase 1) and cloud afterwards (phase 2). The cloud provider is **Azure (AKS)**,
@@ -175,6 +176,7 @@ shut down when not in use. The managed database (option C) was discarded because
 PostgreSQL 15.2 + TimescaleDB 2.10.2 + PostGIS + pgRouting (D17): in the cloud the database will run on CloudNativePG (option B).
 **Pending:** measure usage against the credit in phase 2; `overlays/nube` and `deploy/terraform/` do not exist yet.
 **Where:** `docs/KUBERNETES.md` › Phase 2; base manifests in commit `8461992`.
+→ Registry settled in D51: an ACR created per session.
 
 ## D20 — Kustomize (base + overlays), not Helm (2026-11-12)
 **Decision:** the manifests are managed with **Kustomize**: `deploy/k8s/base` (the shared part) + `overlays/local` and,
@@ -272,6 +274,7 @@ in git and on GitHub. The generator reads a file git does not see, and `apply -k
 **Consequences:** the overlay declares its own `namespace` (the base's one does not reach what the overlay generates).
 With a fixed name, changing a value does not restart the pods: `kubectl rollout restart`. The values that were in
 `02-secret.yaml` were moved to `secret.env` and verified to match `.env` and the rendered `Secret`.
+→ Cloud settled in D51 and D52: External Secrets with Key Vault, not Sealed Secrets.
 
 ## D28 — First deployment on k3d: service links, suspended CronJob and Ingress (2026-11-13)
 **Decisions:**
@@ -369,6 +372,8 @@ quota and freshness alerts would require an extra exporter just for the cloud.
 **Pending verification when writing `overlays/nube`:** sending Grafana alerts to an external Alertmanager
 (Alertmanager-type datasource + Alertmanager choice in Grafana's configuration) with the Grafana version the
 chart ships at that time.
+→ Replaced for the cloud in D51: Grafana Alerting with ntfy there too, so that verification is no longer needed. D52:
+in the cloud the chart is installed by repo scripts, not by Terraform.
 
 ## D32 — Separate probes (`/health/live`, `/health/ready`) and `/metrics` in the API (2026-11-13)
 **Context:** Kubernetes probes only look at the HTTP code, and `/health` returns **200 always**, even with
@@ -696,3 +701,42 @@ the public schema is of no use to the clients.
 device, an outside service and no practice with public TLS; still possible later).
 **Status:** design only; to be implemented in `overlays/nube` (phase 2, stage C). Rate limit values still open.
 **Where:** `docs/superpowers/specs/2026-11-20-fase2-azure-aks-design.md` §5.3 and §6.
+
+## D50 — Cloud only for learning, with the data brought from a dump (2026-11-28)
+**Decision:** Azure exists only to learn: it is deployed and destroyed on demand. Each session restores the home
+history from a `pg_dump -Fc`. Out of phase 2: continuous (WAL) backups and the weekly dump to Azure, and the takeover
+(running the live ETL in the cloud, which stays suspended there).
+**Why:** the student credit ($100 USD) is limited and the cloud does not need to stay on or hold up-to-date data.
+**Discarded:** continuous backups + weekly dump (the 2026-11-20 draft's choice: more to build and storage that grows
+while idle); an empty database (little traffic data to try).
+**Consequences:** phase 2 no longer gives the home database any scheduled or off-site backup; today its dumps are
+manual and stay on the same computer. The cloud data is only as fresh as the dump.
+**Baseline (2026-11-27):** `k8s-20261127T201822Z.dump`, 539 MB, 53 s; restored into a throwaway local container in
+120 s with `pg_restore` exit 0 and counts and sums identical to the live database.
+**Status:** design only (stages B–D).
+**Where:** `docs/superpowers/specs/2026-11-20-fase2-azure-aks-design.md` §1, §5 and §6.
+
+## D51 — Phase 2 design accepted (2026-11-28)
+**Decision:** the user accepts and validates the phase 2 design, including the calls it had left open for review
+(listed in its §7). The spec moves from "draft for approval" to accepted.
+**Status:** design only. Accepting it does not replace the technical checks: the builder still verifies the upgrade path
+when executing it, and the items in §8 (versions, region, node size, rate limit values, among others) remain open.
+**Where:** `docs/superpowers/specs/2026-11-20-fase2-azure-aks-design.md` §5 and §7.
+
+## D52 — Phase 2 without Ansible; secrets loaded by hand; database traffic through the primary (2026-11-30)
+**Decision (user):** Ansible is not used anywhere in phase 2. The proposal of the accepted design (D51) replaces the
+older one in `KUBERNETES.md`: External Secrets + Key Vault instead of "Sealed or External Secrets", and the stage A
+bash scripts instead of an upgrade playbook.
+**Why:** priority on ease and a more manual cloud deployment; this does not end up being a homelab-to-cloud project.
+**Calls added when updating the documents (reviewable):**
+- Terraform creates the Key Vault but not its values: they are loaded once with `az keyvault secret set --file`, so
+  they reach neither the `tfstate` nor the shell history.
+- All database traffic goes through PgBouncer to `geotracker-db-rw`; `geotracker-db-ro` is not used. The API has a
+  single connection (`DB_HOST`, `services/api/app/core/database.py`) and ignores `DATABASE_READ_URL` /
+  `DATABASE_WRITE_URL`, so splitting reads would need a second pooler or a code change.
+**Discarded:** an Ansible playbook for the upgrade (one more tool to learn and maintain, with no hosts to prepare in
+AKS); Sealed Secrets (its key would be lost with each destroyed cluster unless backed up and restored).
+**Consequences:** supersedes D18's use of Ansible for phase 2. The platform components in the cloud are installed by
+repo scripts (design §5.3).
+**Status:** design only.
+**Where:** design §5.1–§5.3 and §7; `docs/KUBERNETES.md` › Phase 2 and Complementary tools.
